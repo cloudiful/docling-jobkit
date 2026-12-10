@@ -1320,6 +1320,20 @@ class DoclingConverterManager:
             )
 
         # Option 3: No new-style config specified
+        if (
+            request.vlm_pipeline_model is None
+            and request.vlm_pipeline_model_local is None
+            and request.vlm_pipeline_model_api is None
+        ):
+            return self._get_options_from_preset(
+                "default",
+                self.vlm_preset_registry,
+                "VLM",
+                self.config.allowed_vlm_engines,
+                VlmConvertOptions.from_preset,
+                VlmConvertOptions,
+            )
+
         return None
 
     def _parse_picture_description_options(

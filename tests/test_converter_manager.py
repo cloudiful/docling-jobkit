@@ -397,7 +397,9 @@ class TestOptionsParsingPreset:
         request = ConvertDocumentsOptions()
 
         options = manager._parse_vlm_options(request)
-        assert options is None
+        assert options == manager._parse_vlm_options(
+            ConvertDocumentsOptions(vlm_pipeline_preset="default")
+        )
 
     def test_parse_picture_description_options_with_preset(self):
         """Test parsing picture description options from preset."""
