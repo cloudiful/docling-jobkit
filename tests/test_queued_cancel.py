@@ -26,6 +26,7 @@ from docling.datamodel.service.responses import DoclingTaskResult, DocumentResul
 from docling.datamodel.service.targets import InBodyTarget
 from docling.datamodel.service.tasks import TaskType
 
+from docling_jobkit.convert.manager import DoclingConverterManagerConfig
 from docling_jobkit.datamodel.result import ExportDocumentResponse
 from docling_jobkit.datamodel.task import Task
 from docling_jobkit.datamodel.task_meta import TaskStatus
@@ -247,8 +248,7 @@ def _local_orchestrator(num_workers: int = 1):
     )
 
     cm = MagicMock()
-    cm.config.allow_external_plugins = False
-    cm.config.max_file_size = None
+    cm.config = DoclingConverterManagerConfig(allow_external_plugins=False)
     cm.convert_documents.return_value = []
     config = LocalOrchestratorConfig(
         num_workers=num_workers, shared_models=True, enable_task_listing=True
@@ -492,7 +492,7 @@ class TestRqQueuedCancellation:
         orch, created = orchestrator
         enqueue = orch._rq_queue.enqueue
         converter = MagicMock()
-        converter.config.max_file_size = None
+        converter.config = DoclingConverterManagerConfig()
         converter.convert_documents.side_effect = RuntimeError(
             "review conversion entered"
         )
@@ -533,7 +533,7 @@ class TestRqQueuedCancellation:
         release_enqueue = threading.Event()
         enqueue = orch._rq_queue.enqueue
         converter = MagicMock()
-        converter.config.max_file_size = None
+        converter.config = DoclingConverterManagerConfig()
         job = MagicMock(connection=sync_conn)
 
         def blocking_enqueue(*args, **kwargs):
@@ -757,7 +757,7 @@ class TestRqQueuedCancellation:
         await orch.cancel_queued_task(task.task_id)
 
         conversion_manager = MagicMock()
-        conversion_manager.config.max_file_size = None
+        conversion_manager.config = DoclingConverterManagerConfig()
         job = MagicMock()
         job.connection = sync_conn
 
@@ -1011,7 +1011,7 @@ class TestRqQueuedCancellation:
 
         ghost = _new_task(missing_id)
         converter = MagicMock()
-        converter.config.max_file_size = None
+        converter.config = DoclingConverterManagerConfig()
         job = MagicMock(connection=sync_conn)
         with (
             patch(

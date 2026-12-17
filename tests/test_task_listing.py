@@ -20,6 +20,10 @@ from rq.job import Job, JobStatus
 
 from docling.datamodel.service.tasks import TaskType
 
+from docling_jobkit.convert.manager import (
+    DoclingConverterManager,
+    DoclingConverterManagerConfig,
+)
 from docling_jobkit.datamodel.task import Task, validate_task, validate_task_json
 from docling_jobkit.datamodel.task_listing import (
     ACTIVE_TASK_STATUSES,
@@ -223,14 +227,14 @@ def test_tenant_helpers_treat_missing_and_empty_tenant_as_default():
 def _local_orchestrator(tmp_path) -> LocalOrchestrator:
     return LocalOrchestrator(
         config=LocalOrchestratorConfig(scratch_dir=tmp_path, enable_task_listing=True),
-        converter_manager=None,  # type: ignore[arg-type]  # never used by listing
+        converter_manager=DoclingConverterManager(DoclingConverterManagerConfig()),
     )
 
 
 async def test_local_listing_is_disabled_by_default(tmp_path):
     orchestrator = LocalOrchestrator(
         config=LocalOrchestratorConfig(scratch_dir=tmp_path),
-        converter_manager=None,  # type: ignore[arg-type]  # never used by listing
+        converter_manager=DoclingConverterManager(DoclingConverterManagerConfig()),
     )
 
     with pytest.raises(NotImplementedError):
