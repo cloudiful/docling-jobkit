@@ -847,6 +847,7 @@ class RedisStateManager:
         status: TaskStatus = TaskStatus.PENDING,
         target_document_version: Optional[str] = None,
         created_at: Optional[datetime.datetime] = None,
+        target_extraction_version: Optional[str] = None,
     ) -> None:
         """Initialize task metadata.
 
@@ -863,6 +864,7 @@ class RedisStateManager:
             status: Initial status
             target_document_version: DoclingDocument version requested by the client
             created_at: Creation instant the listing orders by; defaults to now
+            target_extraction_version: Extraction result version that the client accepts
         """
         if not self.redis:
             await self.connect()
@@ -884,6 +886,8 @@ class RedisStateManager:
         }
         if target_document_version:
             metadata["target_document_version"] = target_document_version
+        if target_extraction_version:
+            metadata["target_extraction_version"] = target_extraction_version
 
         redis = self._ensure_redis()
         async with redis.pipeline(transaction=True) as pipe:

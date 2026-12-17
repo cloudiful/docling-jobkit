@@ -1857,7 +1857,7 @@ chunking = [
 
 [[package]]
 name = "docling-ibm-models"
-version = "4.0.4"
+version = "4.0.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
@@ -1872,14 +1872,14 @@ dependencies = [
     { name = "transformers", version = "5.20.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "transformers", version = "5.24.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d6/12/e4bc8e9c5304187b7adfca37deabda3f1a27f3a7834dd7d4d15f5c00de97/docling_ibm_models-4.0.4.tar.gz", hash = "sha256:f10cbcd2986ab3f55ac87890bda04353c10d312074433f1c8885cc33b33c3c13", size = 77657, upload-time = "2026-10-21T11:34:14.258Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/98/70/9b0996068654664788e2a69d84c64541b33fd950aed3a3b0444d6f86a68d/docling_ibm_models-4.0.6.tar.gz", hash = "sha256:899c8377ca8e6b559e618511e145d040f8c6688256567326582235610bc4619c", size = 85492, upload-time = "2026-12-16T08:42:32.867Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/69/b0f364a2906952a5741b5261659689bc8387f447db54cb3c26d411223ba1/docling_ibm_models-4.0.4-py3-none-any.whl", hash = "sha256:5236a13d440135aa074e211981529424f7fd15acf7938c38431381e623430a3e", size = 69401, upload-time = "2026-10-21T11:34:12.779Z" },
+    { url = "https://files.pythonhosted.org/packages/10/8f/93876080a540ac64292483a5e6362b6e19310f6bbf22a70885142f9e0c64/docling_ibm_models-4.0.6-py3-none-any.whl", hash = "sha256:ac5cb79285c055e124a3adadbd73c32c00ab348eed67e563fcbcf2bbce5964db", size = 76440, upload-time = "2026-12-16T08:42:30.573Z" },
 ]
 
 [[package]]
 name = "docling-jobkit"
-version = "3.10.1"
+version = "3.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },
@@ -2008,7 +2008,7 @@ requires-dist = [
     { name = "office365-rest-python-client", marker = "python_full_version >= '3.11' and extra == 'sharepoint'", specifier = ">=2.6.2" },
     { name = "office365-rest-python-client", marker = "python_full_version < '3.11' and extra == 'sharepoint'", specifier = ">=2.6.2,<3.0.0" },
     { name = "opensearch-py", marker = "extra == 'opensearch'", specifier = ">=2.8.0,<3" },
-    { name = "pandas", specifier = "~=2.2" },
+    { name = "pandas", specifier = ">=2.2,<4" },
     { name = "psutil", marker = "extra == 'ray'", specifier = ">=6.0.0" },
     { name = "pydantic", specifier = "~=2.10" },
     { name = "pydantic-settings", specifier = "~=2.4" },
@@ -2112,8 +2112,8 @@ wheels = [
 
 [[package]]
 name = "docling-slim"
-version = "2.158.0"
-source = { git = "https://github.com/cloudiful/docling.git?branch=main#7b4d4cd015d7e5f1104e56139e496be133d5bb90" }
+version = "2.159.1"
+source = { git = "https://github.com/cloudiful/docling.git?branch=main#9f30f070b735b964f441b2e26579c04924c090c8" }
 dependencies = [
     { name = "certifi" },
     { name = "docling-core" },

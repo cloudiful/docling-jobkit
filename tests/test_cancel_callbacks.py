@@ -25,6 +25,7 @@ from docling.datamodel.service.options import ConvertDocumentsOptions
 from docling.datamodel.service.targets import InBodyTarget
 from docling.datamodel.service.tasks import TaskType
 
+from docling_jobkit.convert.manager import DoclingConverterManagerConfig
 from docling_jobkit.datamodel.task import Task
 from docling_jobkit.datamodel.task_meta import TaskStatus
 from docling_jobkit.orchestrators.base_orchestrator import (
@@ -219,8 +220,9 @@ def _local_orchestrator(num_workers: int = 1):
     )
 
     converter_manager = MagicMock()
-    converter_manager.config.allow_external_plugins = False
-    converter_manager.config.max_file_size = None
+    converter_manager.config = DoclingConverterManagerConfig(
+        allow_external_plugins=False
+    )
     converter_manager.convert_documents.return_value = []
     config = LocalOrchestratorConfig(num_workers=num_workers, shared_models=True)
     return LocalOrchestrator(config=config, converter_manager=converter_manager)
