@@ -430,6 +430,9 @@ class _FakeIndexPipeline:
     def expire(self, key: str, ttl: int) -> "_FakeIndexPipeline":
         return self._queue("expire", key, ttl)
 
+    def persist(self, key: str) -> "_FakeIndexPipeline":
+        return self._queue("persist", key)
+
     def zadd(self, key: str, mapping: dict[str, int]) -> "_FakeIndexPipeline":
         return self._queue("zadd", key, mapping)
 
@@ -498,6 +501,9 @@ class _FakeIndexRedis:
         return len(mapping or {})
 
     def _do_expire(self, key: str, ttl: int) -> int:
+        return 1
+
+    def _do_persist(self, key: str) -> int:
         return 1
 
     def _do_zadd(self, key: str, mapping: dict[str, int]) -> int:

@@ -11,6 +11,7 @@ Every test owns a queue of its own, so it owns a listing index of its own,
 and it removes exactly the keys it created.
 """
 
+import asyncio
 import datetime
 import json
 import os
@@ -954,6 +955,120 @@ async def test_a_terminal_job_is_excluded(harness):
     page = await harness.orchestrator.list_tasks(tenant_id="tenant-a")
 
     assert page.items == []
+
+
+async def test_active_store_persists_metadata_and_compact_record(harness):
+    task = _make_task(_task_id(), tenant="tenant-a", created_at=_at(10))
+    await harness.publish(task, in_queue=True)
+    metadata_key = harness.orchestrator._task_metadata_key(task.task_id)
+    record_key = harness.orchestrator._task_record_key(task.task_id)
+    assert await harness.redis.ttl(metadata_key) == -1
+    assert await harness.redis.ttl(record_key) == -1
+
+    await harness.redis.expire(metadata_key, 5)
+    await harness.redis.expire(record_key, 5)
+    assert await harness.redis.ttl(metadata_key) > 0
+    assert await harness.redis.ttl(record_key) > 0
+
+    started = _make_task(
+        task.task_id,
+        tenant="tenant-a",
+        created_at=_at(10),
+        status=TaskStatus.STARTED,
+    )
+    await harness.orchestrator._store_task_in_redis(started)
+
+    assert await harness.redis.ttl(metadata_key) == -1
+    assert await harness.redis.ttl(record_key) == -1
+    page = await harness.orchestrator.list_tasks(tenant_id="tenant-a")
+    assert [item.task_id for item in page.items] == [task.task_id]
+    assert page.items[0].task_status is TaskStatus.STARTED
+
+
+async def test_cold_projection_persists_compact_record(harness):
+    task = _make_task(_task_id(), tenant="tenant-a", created_at=_at(10))
+    await harness.store_metadata_only(task)
+    await harness.make_job(task)
+    record_key = harness.orchestrator._task_record_key(task.task_id)
+    await harness.redis.hset(record_key, mapping={"task_id": task.task_id})
+    await harness.redis.expire(record_key, 5)
+    assert await harness.redis.ttl(record_key) > 0
+
+    page = await harness.orchestrator.list_tasks(tenant_id="tenant-a")
+
+    assert [item.task_id for item in page.items] == [task.task_id]
+    assert await harness.redis.ttl(record_key) == -1
+
+
+async def test_active_listing_survives_results_ttl(harness):
+    harness.orchestrator.config.results_ttl = 1
+    task = _make_task(_task_id(), tenant="tenant-a", created_at=_at(10))
+    await harness.publish(task, in_queue=True)
+    metadata_key = harness.orchestrator._task_metadata_key(task.task_id)
+    record_key = harness.orchestrator._task_record_key(task.task_id)
+    assert await harness.redis.ttl(metadata_key) == -1
+    assert await harness.redis.ttl(record_key) == -1
+
+    first = await harness.orchestrator.list_tasks(tenant_id="tenant-a")
+    assert [item.task_id for item in first.items] == [task.task_id]
+    await asyncio.sleep(1.2)
+
+    assert await harness.redis.exists(metadata_key) == 1
+    assert await harness.redis.ttl(metadata_key) == -1
+    assert await harness.redis.exists(record_key) == 1
+    assert await harness.redis.ttl(record_key) == -1
+    second = await harness.orchestrator.list_tasks(tenant_id="tenant-a")
+    assert [item.task_id for item in second.items] == [task.task_id]
+    assert second.items[0].task_status is TaskStatus.PENDING
+
+
+async def test_terminal_store_uses_results_ttl_and_removes_index_entry(harness):
+    task = _make_task(_task_id(), tenant="tenant-a", created_at=_at(10))
+    await harness.publish(task, in_queue=True)
+    first = await harness.orchestrator.list_tasks(tenant_id="tenant-a")
+    assert [item.task_id for item in first.items] == [task.task_id]
+    metadata_key = harness.orchestrator._task_metadata_key(task.task_id)
+    record_key = harness.orchestrator._task_record_key(task.task_id)
+    index_key = harness.orchestrator._tenant_index_key("tenant-a")
+    assert await harness.redis.exists(record_key) == 1
+
+    terminal = _make_task(task.task_id, tenant="tenant-a", created_at=_at(10))
+    terminal.set_status(TaskStatus.SUCCESS)
+    await harness.orchestrator._store_task_in_redis(terminal)
+
+    assert (
+        0
+        < await harness.redis.ttl(metadata_key)
+        <= (harness.orchestrator.config.results_ttl)
+    )
+    assert not await harness.redis.exists(record_key)
+    assert await harness.redis.zrange(index_key, 0, -1) == []
+    assert (await harness.orchestrator.list_tasks(tenant_id="tenant-a")).items == []
+
+
+async def test_missing_rq_job_orphan_transitions_to_terminal_and_cleans_index(harness):
+    task = _make_task(_task_id(), tenant="tenant-a", created_at=_at(10))
+    await harness.publish(task, in_queue=True)
+    first = await harness.orchestrator.list_tasks(tenant_id="tenant-a")
+    assert [item.task_id for item in first.items] == [task.task_id]
+    metadata_key = harness.orchestrator._task_metadata_key(task.task_id)
+    record_key = harness.orchestrator._task_record_key(task.task_id)
+    index_key = harness.orchestrator._tenant_index_key("tenant-a")
+    await harness.redis.delete(Job.key_for(task.task_id))
+
+    orphaned = await harness.orchestrator.task_status(task.task_id)
+
+    assert orphaned.task_status is TaskStatus.FAILURE
+    assert orphaned.error_message is not None
+    assert "orphaned" in orphaned.error_message.lower()
+    assert (
+        0
+        < await harness.redis.ttl(metadata_key)
+        <= (harness.orchestrator.config.results_ttl)
+    )
+    assert not await harness.redis.exists(record_key)
+    assert await harness.redis.zrange(index_key, 0, -1) == []
+    assert (await harness.orchestrator.list_tasks(tenant_id="tenant-a")).items == []
 
 
 async def test_delete_task_removes_the_bytes_keyed_index_member(harness):

@@ -1,7 +1,9 @@
 import asyncio
 import datetime
 import json
+import logging
 import time
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,10 +19,12 @@ from docling_jobkit.orchestrators.base_orchestrator import (
     RedisBackpressureError,
     TaskNotFoundError,
 )
+from docling_jobkit.orchestrators.redis_task_index import index_namespace
 from docling_jobkit.orchestrators.rq.orchestrator import (
     _RQ_JOB_GONE,
     RQOrchestrator,
     RQOrchestratorConfig,
+    _read_stored_task_metadata,
     _RQJobGone,
     _TaskUpdate,
 )
@@ -51,6 +55,108 @@ def _make_task(
     return task
 
 
+class _FakePipeline:
+    def __init__(self, redis_client: "_FakeAsyncRedis") -> None:
+        self._redis = redis_client
+        self.watched: list[str] = []
+        self.commands: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self.multi_called = False
+
+    async def __aenter__(self) -> "_FakePipeline":
+        return self
+
+    async def __aexit__(self, *args: Any) -> None:
+        return None
+
+    async def watch(self, *keys: str) -> None:
+        self.watched.extend(keys)
+
+    async def unwatch(self) -> None:
+        return None
+
+    async def get(self, key: str) -> bytes | None:
+        value = self._redis.stored.get(key)
+        return None if value is None else value.encode()
+
+    def multi(self) -> None:
+        self.multi_called = True
+
+    def set(self, key: str, value: str, ex: int | None = None) -> "_FakePipeline":
+        self.commands.append(("set", (key, value), {"ex": ex}))
+        return self
+
+    def hset(self, key: str, mapping: dict[str, str] | None = None) -> "_FakePipeline":
+        self.commands.append(("hset", (key, mapping), {}))
+        return self
+
+    def persist(self, key: str) -> "_FakePipeline":
+        self.commands.append(("persist", (key,), {}))
+        return self
+
+    def expire(self, key: str, ttl: int) -> "_FakePipeline":
+        self.commands.append(("expire", (key, ttl), {}))
+        return self
+
+    def zadd(self, key: str, mapping: dict[str, int]) -> "_FakePipeline":
+        self.commands.append(("zadd", (key, mapping), {}))
+        return self
+
+    def zrem(self, key: str, *members: str) -> "_FakePipeline":
+        self.commands.append(("zrem", (key, *members), {}))
+        return self
+
+    def delete(self, *keys: str) -> "_FakePipeline":
+        self.commands.append(("delete", keys, {}))
+        return self
+
+    def eval(self, script: str, numkeys: int, *args: Any) -> "_FakePipeline":
+        self.commands.append(("eval", (script, numkeys, *args), {}))
+        return self
+
+    async def execute(self) -> list[Any]:
+        results: list[Any] = []
+        for name, args, kwargs in self.commands:
+            if name == "set":
+                key, value = args
+                self._redis.stored[key] = value
+                self._redis.pipeline_set_calls.append(
+                    {"key": key, "value": value, "ex": kwargs.get("ex")}
+                )
+                results.append(True)
+            elif name == "delete":
+                for key in args:
+                    self._redis.stored.pop(key, None)
+                results.append(len(args))
+            else:
+                results.append(1)
+        self.commands.clear()
+        self._redis.pipeline_executions += 1
+        return results
+
+
+class _FakeAsyncRedis:
+    def __init__(self) -> None:
+        self.stored: dict[str, str] = {}
+        self.set_calls: list[dict[str, Any]] = []
+        self.pipeline_set_calls: list[dict[str, Any]] = []
+        self.pipeline_executions = 0
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.set_calls.append({"key": key, "value": value, "ex": ex})
+        self.stored[key] = value
+        return True
+
+    async def get(self, key: str) -> bytes | None:
+        value = self.stored.get(key)
+        return None if value is None else value.encode()
+
+    async def eval(self, script: str, numkeys: int, *args: Any) -> Any:
+        return 0
+
+    def pipeline(self, *args: Any, **kwargs: Any) -> _FakePipeline:
+        return _FakePipeline(self)
+
+
 def _make_orchestrator(
     config: RQOrchestratorConfig | None = None,
 ) -> RQOrchestrator:
@@ -62,11 +168,12 @@ def _make_orchestrator(
     orch.tasks = {}
     orch.notifier = None
     orch._task_result_keys = {}
-    orch._async_redis_conn = AsyncMock()
+    orch._async_redis_conn = _FakeAsyncRedis()
     orch._redis_conn = MagicMock()
     orch._rq_queue = MagicMock()
     orch._redis_gate = RedisCallerGate(config.redis_gate_concurrency or 1)
     orch._rq_job_function = "docling_jobkit.orchestrators.rq.worker.docling_task"
+    orch._index_namespace = index_namespace("rq", config.queue_name)
     return orch
 
 
@@ -85,6 +192,37 @@ def _make_pubsub(messages):
 def _make_pubsub_message(task_id: str, status: TaskStatus) -> dict:
     update = _TaskUpdate(task_id=task_id, task_status=status)
     return {"type": "message", "data": update.model_dump_json()}
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        pytest.param(None, (False, None, {}), id="absent"),
+        pytest.param(
+            b'{"task_status": "pending"}',
+            (True, TaskStatus.PENDING, {"task_status": "pending"}),
+            id="valid-bytes",
+        ),
+        pytest.param(
+            '{"task_status": "success"}',
+            (True, TaskStatus.SUCCESS, {"task_status": "success"}),
+            id="valid-string",
+        ),
+        pytest.param(b"\xff\xfe", (True, None, {}), id="invalid-utf8"),
+        pytest.param(b"not-json", (True, None, {}), id="invalid-json"),
+        pytest.param(b"[]", (True, None, {}), id="non-object-json"),
+        pytest.param(b"{}", (True, None, {}), id="missing-status"),
+        pytest.param(b'{"task_status": 1}', (True, None, {}), id="non-string-status"),
+        pytest.param(
+            b'{"task_status": "unknown"}', (True, None, {}), id="unknown-status"
+        ),
+    ],
+)
+def test_read_stored_task_metadata(
+    payload: bytes | str | None,
+    expected: tuple[bool, TaskStatus | None, dict[str, Any]],
+) -> None:
+    assert _read_stored_task_metadata(payload) == expected
 
 
 class TestRQDurableStatus:
@@ -253,25 +391,76 @@ class TestRQDurableStatus:
 
         await orch._store_task_in_redis(task)
 
-        orch._async_redis_conn.set.assert_awaited_once()
-        assert orch._async_redis_conn.set.await_args.kwargs["ex"] == 14400
+        assert orch._async_redis_conn.set_calls == []
+        assert len(orch._async_redis_conn.pipeline_set_calls) == 1
+        assert orch._async_redis_conn.pipeline_set_calls[0]["ex"] == 14400
+
+    @pytest.mark.asyncio
+    async def test_store_active_task_has_no_expiry(self):
+        orch = _make_orchestrator()
+        task = _make_task("active-task", TaskStatus.PENDING)
+
+        await orch._store_task_in_redis(task)
+
+        assert orch._async_redis_conn.set_calls == []
+        assert orch._async_redis_conn.pipeline_executions == 1
+        assert orch._async_redis_conn.pipeline_set_calls[0]["ex"] is None
+        stored = orch._async_redis_conn.stored["docling:tasks:active-task:metadata"]
+        assert json.loads(stored)["task_status"] == "pending"
+
+    @pytest.mark.asyncio
+    async def test_store_active_task_keeps_terminal_metadata(self):
+        orch = _make_orchestrator()
+        key = "docling:tasks:terminal-task:metadata"
+        orch._async_redis_conn.stored[key] = json.dumps(
+            {"task_id": "terminal-task", "task_status": "success"}
+        )
+
+        await orch._store_task_in_redis(_make_task("terminal-task", TaskStatus.PENDING))
+
+        assert (
+            json.loads(orch._async_redis_conn.stored[key])["task_status"] == "success"
+        )
+        assert orch._async_redis_conn.pipeline_executions == 0
+
+    @pytest.mark.asyncio
+    async def test_store_active_task_skips_malformed_metadata(self, caplog):
+        orch = _make_orchestrator()
+        key = "docling:tasks:broken-task:metadata"
+        orch._async_redis_conn.stored[key] = "not-json"
+
+        with caplog.at_level(
+            logging.ERROR, logger="docling_jobkit.orchestrators.rq.orchestrator"
+        ):
+            await orch._store_task_in_redis(
+                _make_task("broken-task", TaskStatus.PENDING)
+            )
+
+        assert orch._async_redis_conn.stored[key] == "not-json"
+        assert orch._async_redis_conn.pipeline_executions == 0
+        assert "malformed" in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("incoming", [TaskStatus.PENDING, TaskStatus.CANCELLED])
+    async def test_started_cannot_be_reopened(self, incoming: TaskStatus):
+        orch = _make_orchestrator()
+        task_id = "started-task"
+        key = f"docling:tasks:{task_id}:metadata"
+        orch._async_redis_conn.stored[key] = json.dumps(
+            {"task_id": task_id, "task_status": "started"}
+        )
+
+        await orch._store_task_in_redis(_make_task(task_id, incoming))
+
+        assert (
+            json.loads(orch._async_redis_conn.stored[key])["task_status"] == "started"
+        )
+        assert orch._async_redis_conn.pipeline_executions == 0
 
     @pytest.mark.asyncio
     async def test_store_and_retrieve_error_message(self):
         orch = _make_orchestrator()
         task = _make_task("err-task", TaskStatus.FAILURE, error_message="Out of memory")
-
-        stored_data: dict[str, str] = {}
-
-        async def fake_set(key: str, value: str, ex: int) -> None:
-            stored_data[key] = value
-
-        async def fake_get(key: str) -> bytes | None:
-            value = stored_data.get(key)
-            return None if value is None else value.encode()
-
-        orch._async_redis_conn.set = fake_set
-        orch._async_redis_conn.get = fake_get
 
         await orch._store_task_in_redis(task)
         retrieved = await orch._get_task_from_redis("err-task")

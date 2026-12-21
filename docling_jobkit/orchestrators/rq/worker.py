@@ -122,7 +122,7 @@ def claim_task_started(
                     return TaskStatus(data.get("task_status", TaskStatus.PENDING.value))
 
                 pipe.multi()
-                pipe.set(metadata_key, json.dumps(payload), ex=metadata_ttl)
+                pipe.set(metadata_key, json.dumps(payload))
                 pipe.execute()
                 return TaskStatus.STARTED
 
