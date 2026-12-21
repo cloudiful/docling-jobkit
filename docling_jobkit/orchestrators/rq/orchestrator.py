@@ -179,6 +179,12 @@ _WATCHDOG_GRACE_PERIOD = (
 )
 _RQ_JOB_GONE = _RQJobGone()
 _TASK_METADATA_PREFIX = "docling:tasks:"
+_TERMINAL_TASK_STATUSES = (
+    TaskStatus.SUCCESS,
+    TaskStatus.FAILURE,
+    TaskStatus.CANCELLED,
+)
+_METADATA_GUARD_MAX_ATTEMPTS = 3
 
 # Name of the backend that owns the listing index; it keeps the index of this
 # backend apart from the index of any other backend.
@@ -265,6 +271,31 @@ def _decode_stored_task(data: dict[str, Any], *, allow_external_plugins: bool) -
 
 def _encode_document_stream(source: "DocumentStream") -> str:
     return base64.b64encode(source.stream.read()).decode()
+
+
+def _read_stored_task_metadata(
+    payload: bytes | str | None,
+) -> tuple[bool, TaskStatus | None, dict[str, Any]]:
+    if payload is None:
+        return False, None, {}
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            payload = payload.decode("utf-8")
+        except UnicodeDecodeError:
+            return True, None, {}
+    try:
+        data = json.loads(payload)
+    except (TypeError, ValueError):
+        return True, None, {}
+    if not isinstance(data, dict):
+        return True, None, {}
+    raw_status = data.get("task_status")
+    if not isinstance(raw_status, str):
+        return True, None, {}
+    try:
+        return True, TaskStatus(raw_status), data
+    except ValueError:
+        return True, None, {}
 
 
 class RQOrchestrator(BaseOrchestrator):
@@ -691,9 +722,7 @@ class RQOrchestrator(BaseOrchestrator):
                             self._task_record_key(task_id),
                             mapping=record.to_redis_mapping(),
                         )
-                        pipe.expire(
-                            self._task_record_key(task_id), self.config.results_ttl
-                        )
+                        pipe.persist(self._task_record_key(task_id))
                         pipe.zadd(
                             self._tenant_index_key(record.tenant_id),
                             {task_id: index_score(record.created_at)},
@@ -1348,35 +1377,20 @@ class RQOrchestrator(BaseOrchestrator):
                 CompactTask.from_task(task) if self.config.enable_task_listing else None
             )
             redis = self._async_redis_conn
+            is_terminal = task.task_status in _TERMINAL_TASK_STATUSES
             async with redis.pipeline(transaction=True) as pipe:
+                attempt = 0
                 while True:
+                    attempt += 1
                     try:
                         await pipe.watch(metadata_key)
                         raw = await pipe.get(metadata_key)
-                        cur_data: dict[str, Any] = {}
-                        cur: TaskStatus | None = None
-                        if raw is not None:
-                            try:
-                                cur_data = json.loads(raw)
-                            except ValueError:
-                                cur_data = {}
-                            cur_raw = cur_data.get(
-                                "task_status", TaskStatus.PENDING.value
-                            )
-                            try:
-                                cur = TaskStatus(cur_raw)
-                            except ValueError:
-                                cur = TaskStatus.PENDING
+                        present, cur, cur_data = _read_stored_task_metadata(raw)
+                        if present and cur is None:
+                            raise ValueError("stored task metadata is malformed")
+                        if cur is not None:
                             incoming = task.task_status
-                            if (
-                                cur
-                                in (
-                                    TaskStatus.SUCCESS,
-                                    TaskStatus.FAILURE,
-                                    TaskStatus.CANCELLED,
-                                )
-                                and cur != incoming
-                            ):
+                            if cur in _TERMINAL_TASK_STATUSES and cur != incoming:
                                 await pipe.unwatch()
                                 _log.info(
                                     f"Preserved terminal status for {task.task_id}: "
@@ -1407,21 +1421,22 @@ class RQOrchestrator(BaseOrchestrator):
                         ):
                             data["finished_at"] = cur_data["finished_at"]
                         pipe.multi()
-                        pipe.set(
-                            metadata_key,
-                            json.dumps(data),
-                            ex=self.config.results_ttl,
-                        )
+                        if is_terminal:
+                            pipe.set(
+                                metadata_key,
+                                json.dumps(data),
+                                ex=self.config.results_ttl,
+                            )
+                        else:
+                            pipe.set(metadata_key, json.dumps(data))
                         if listing_record is not None:
                             if task.task_status in ACTIVE_TASK_STATUSES:
+                                record_key = self._task_record_key(task.task_id)
                                 pipe.hset(
-                                    self._task_record_key(task.task_id),
+                                    record_key,
                                     mapping=listing_record.to_redis_mapping(),
                                 )
-                                pipe.expire(
-                                    self._task_record_key(task.task_id),
-                                    self.config.results_ttl,
-                                )
+                                pipe.persist(record_key)
                                 pipe.zadd(
                                     self._tenant_index_key(listing_record.tenant_id),
                                     {task.task_id: index_score(task.created_at)},
@@ -1443,7 +1458,14 @@ class RQOrchestrator(BaseOrchestrator):
                     except WatchError:
                         # A claim, cancellation, or finalizer committed first;
                         # re-read and re-decide so the winner is preserved.
-                        continue
+                        if is_terminal:
+                            continue
+                        if attempt >= _METADATA_GUARD_MAX_ATTEMPTS:
+                            _log.error(
+                                f"Store task {task.task_id}: metadata contention "
+                                f"exceeded {_METADATA_GUARD_MAX_ATTEMPTS} attempts"
+                            )
+                            return
         except Exception as exc:
             _log.error(f"Store task {task.task_id}: {exc}")
             if self.config.enable_task_listing:

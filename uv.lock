@@ -2113,7 +2113,7 @@ wheels = [
 [[package]]
 name = "docling-slim"
 version = "2.159.1"
-source = { git = "https://github.com/cloudiful/docling.git?branch=main#9f30f070b735b964f441b2e26579c04924c090c8" }
+source = { git = "https://github.com/cloudiful/docling.git?branch=main#e9bb37589d3c4d8750270e47e75dde58599c30d8" }
 dependencies = [
     { name = "certifi" },
     { name = "docling-core" },
